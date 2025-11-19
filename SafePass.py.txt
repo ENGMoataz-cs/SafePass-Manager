@@ -1,0 +1,164 @@
+import flet as ft
+from cryptography.fernet import Fernet
+import json
+import os
+import string
+import random
+import hashlib # مكتبة الهاش
+
+# الملفات
+KEY_FILE = "my_secret.key"
+DATA_FILE = "passwords.json"
+HASH_FILE = "master.hash" # ملف حفظ بصمة الباسورد
+
+def main(page: ft.Page):
+    page.title = "SafePass Ultimate 🛡️"
+    page.theme_mode = ft.ThemeMode.DARK
+    page.window_width = 500
+    page.window_height = 750
+    page.scroll = "adaptive"
+
+    # --- دوال الأمن والبيانات ---
+    def load_key():
+        if not os.path.exists(KEY_FILE):
+            key = Fernet.generate_key()
+            with open(KEY_FILE, "wb") as f: f.write(key)
+        with open(KEY_FILE, "rb") as f: return f.read()
+
+    key = load_key()
+    cipher = Fernet(key)
+
+    def load_passwords():
+        if not os.path.exists(DATA_FILE): return []
+        try:
+            with open(DATA_FILE, "r") as f: return json.load(f)
+        except: return []
+
+    def save_passwords(data):
+        with open(DATA_FILE, "w") as f: json.dump(data, f, indent=4)
+
+    # --- دوال الهاش (الجديد) ---
+    def hash_password(password):
+        # تحويل الباسورد لبصمة SHA-256
+        return hashlib.sha256(password.encode()).hexdigest()
+
+    def save_master_hash(password):
+        with open(HASH_FILE, "w") as f:
+            f.write(hash_password(password))
+
+    def check_master_hash(password):
+        if not os.path.exists(HASH_FILE): return False
+        with open(HASH_FILE, "r") as f:
+            stored_hash = f.read()
+        return stored_hash == hash_password(password)
+
+    # --- واجهة التطبيق الرئيسية (App UI) ---
+    # دي مش هتظهر غير لما اليوزر يعمل Login صح
+    main_content = ft.Column(visible=False) 
+
+    site_input = ft.TextField(label="الموقع", width=400)
+    user_input = ft.TextField(label="اسم المستخدم", width=400)
+    pass_input = ft.TextField(label="كلمة المرور", password=True, can_reveal_password=True, width=400)
+    passwords_list = ft.Column(spacing=10)
+
+    def generate_strong_pass(e):
+        chars = string.ascii_letters + string.digits + "!@#$%^&*"
+        pass_input.value = "".join(random.choice(chars) for i in range(16))
+        page.update()
+
+    def add_click(e):
+        if not site_input.value or not pass_input.value: return
+        encrypted = cipher.encrypt(pass_input.value.encode()).decode()
+        data = load_passwords()
+        data.append({"site": site_input.value, "username": user_input.value, "password": encrypted})
+        save_passwords(data)
+        site_input.value = ""; user_input.value = ""; pass_input.value = ""
+        refresh_list()
+        page.update()
+
+    def copy_password(e, encrypted):
+        decrypted = cipher.decrypt(encrypted.encode()).decode()
+        page.set_clipboard(decrypted)
+        page.snack_bar = ft.SnackBar(ft.Text("تم النسخ! ✅")); page.snack_bar.open = True; page.update()
+
+    def delete_entry(e, idx):
+        data = load_passwords()
+        del data[idx]
+        save_passwords(data)
+        refresh_list()
+
+    def refresh_list():
+        passwords_list.controls.clear()
+        data = load_passwords()
+        for i, entry in enumerate(data):
+            passwords_list.controls.append(
+                ft.Container(padding=10, bgcolor="#263238", border_radius=10, content=ft.Row([
+                    ft.Icon(name="lock", color="green"),
+                    ft.Column([ft.Text(entry['site'], weight="bold"), ft.Text(entry['username'], size=12, color="grey")], expand=True),
+                    ft.IconButton(icon="copy", on_click=lambda e, p=entry['password']: copy_password(e, p)),
+                    ft.IconButton(icon="delete", icon_color="red", on_click=lambda e, x=i: delete_entry(e, x))
+                ]))
+            )
+        page.update()
+
+    # تجميع عناصر التطبيق الرئيسي
+    main_content.controls = [
+        ft.Text("SafePass Vault 🔓", size=30, weight="bold", color="blue"),
+        ft.Container(padding=20, border=ft.border.all(1, "grey"), border_radius=15, content=ft.Column([
+            site_input, user_input, pass_input,
+            ft.ElevatedButton("توليد باسورد 🎲", on_click=generate_strong_pass, bgcolor="orange", color="black", width=400),
+            ft.ElevatedButton("حفظ وتشفير 💾", on_click=add_click, bgcolor="green", color="white", width=400)
+        ])),
+        ft.Divider(), passwords_list
+    ]
+
+    # --- واجهة تسجيل الدخول (Login UI) ---
+    login_content = ft.Column(horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+    login_input = ft.TextField(label="Master Password", password=True, width=300, text_align=ft.TextAlign.CENTER)
+    login_status = ft.Text("", color="red")
+
+    def login_click(e):
+        password = login_input.value
+        if not password: return
+
+        # الحالة الأولى: مفيش باسورد محفوظ (إنشاء جديد)
+        if not os.path.exists(HASH_FILE):
+            save_master_hash(password)
+            login_status.value = "تم إنشاء الباسورد الرئيسي! 🏁"
+            login_status.color = "green"
+            page.update()
+            # إخفاء اللوجن وإظهار التطبيق
+            login_content.visible = False
+            main_content.visible = True
+            refresh_list()
+            page.update()
+        
+        # الحالة الثانية: التحقق من الباسورد
+        else:
+            if check_master_hash(password):
+                login_content.visible = False
+                main_content.visible = True
+                refresh_list()
+                page.update()
+            else:
+                login_status.value = "باسورد غلط! حاول تاني 🚫"
+                page.update()
+
+    # زرار الدخول
+    btn_text = "دخول" if os.path.exists(HASH_FILE) else "إنشاء باسورد رئيسي"
+    login_btn = ft.ElevatedButton(btn_text, on_click=login_click, width=200)
+
+    login_content.controls = [
+        ft.Icon(name="security", size=100, color="blue"),
+        ft.Text("مرحباً بك في SafePass", size=25, weight="bold"),
+        ft.Text("من فضلك ادخل المفتاح الرئيسي للمتابعة", color="grey"),
+        ft.Divider(height=20, color="transparent"),
+        login_input,
+        login_btn,
+        login_status
+    ]
+
+    # الإضافة للصفحة
+    page.add(login_content, main_content)
+
+ft.app(target=main)
